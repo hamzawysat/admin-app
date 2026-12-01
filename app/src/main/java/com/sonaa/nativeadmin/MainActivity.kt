@@ -189,13 +189,13 @@ class MainActivity : ComponentActivity() {
                 try {
                     val dialUri = android.net.Uri.fromParts("tel", number, null)
                     val dialIntent = Intent(Intent.ACTION_DIAL, dialUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    val resolver = packageManager
-                    if (dialIntent.resolveActivity(resolver) != null) {
+                    try {
+                        // Start directly instead of pre-checking resolveActivity:
+                        // Android package-visibility rules can hide dialer handlers.
                         startActivity(dialIntent)
-                    } else {
+                    } catch (_: android.content.ActivityNotFoundException) {
                         val fallback = Intent(Intent.ACTION_VIEW, dialUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        if (fallback.resolveActivity(resolver) != null) startActivity(fallback)
-                        else android.widget.Toast.makeText(this, "لا يوجد تطبيق اتصال مثبت على الجهاز", android.widget.Toast.LENGTH_LONG).show()
+                        startActivity(fallback)
                     }
                 } catch (_: Throwable) {
                     android.widget.Toast.makeText(this, "تعذر فتح تطبيق الاتصال. تحقق من وجود تطبيق الهاتف.", android.widget.Toast.LENGTH_LONG).show()
@@ -211,8 +211,7 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 try {
                     val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (intent.resolveActivity(packageManager) != null) startActivity(intent)
-                    else android.widget.Toast.makeText(this, "لا يوجد تطبيق مناسب لفتح الرابط", android.widget.Toast.LENGTH_LONG).show()
+                    startActivity(intent)
                 } catch (_: Throwable) {
                     android.widget.Toast.makeText(this, "تعذر فتح واتساب أو المتصفح", android.widget.Toast.LENGTH_LONG).show()
                 }
