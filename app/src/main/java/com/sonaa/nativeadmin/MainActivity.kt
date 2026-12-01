@@ -5,6 +5,9 @@ import android.app.NotificationManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.webkit.JavascriptInterface
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -18,6 +21,7 @@ class MainActivity : ComponentActivity() {
     private var pendingSetupIntent: Intent? = null
     private var fcmReceiverRegistered = false
     private var latestFcmToken: String? = null
+    @Volatile private var trustedAdminDocumentLoaded = false
     private var pendingFileCallback: android.webkit.ValueCallback<Array<android.net.Uri>>? = null
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -88,6 +92,8 @@ class MainActivity : ComponentActivity() {
             android.webkit.CookieManager.getInstance().setAcceptCookie(true)
             android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
 
+            addJavascriptInterface(AdminCredentialBridge(), "HamzawyAdminCredentials")
+
             webViewClient = object : android.webkit.WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: android.webkit.WebView?,
@@ -104,9 +110,13 @@ class MainActivity : ComponentActivity() {
 
                 override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (!url.isNullOrBlank() && isAllowedAdminUrl(android.net.Uri.parse(url))) {
+                    val isTrustedAdminPage = !url.isNullOrBlank() &&
+                        isAllowedAdminUrl(android.net.Uri.parse(url))
+                    trustedAdminDocumentLoaded = isTrustedAdminPage
+                    if (isTrustedAdminPage) {
                         suppressBrowserPushPrompt()
                         syncFcmTokenIntoWebView()
+                        injectAdminCredentialHelper()
                     }
                 }
 
@@ -164,7 +174,18 @@ class MainActivity : ComponentActivity() {
         val scheme = uri.scheme?.lowercase()
         val host = uri.host?.lowercase()
         if (scheme == "tel") {
-            runCatching { startActivity(Intent(Intent.ACTION_DIAL, uri)) }
+            val rawNumber = uri.schemeSpecificPart.orEmpty().substringBefore('?').trim()
+            val number = rawNumber.replace(Regex("[\\s().-]"), "")
+            if (!number.matches(Regex("^\\+?[0-9]{6,15}$"))) {
+                android.widget.Toast.makeText(this, "رقم الهاتف غير صالح", android.widget.Toast.LENGTH_SHORT).show()
+                return true
+            }
+            val dialIntent = Intent(Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", number, null))
+            try {
+                startActivity(dialIntent)
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(this, "تعذر فتح تطبيق الاتصال", android.widget.Toast.LENGTH_LONG).show()
+            }
             return true
         }
 
@@ -172,7 +193,11 @@ class MainActivity : ComponentActivity() {
         val isWhatsAppLink = scheme == "https" &&
             host in setOf("wa.me", "api.whatsapp.com", "web.whatsapp.com")
         if (isWhatsAppLink) {
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, uri))
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(this, "تعذر فتح واتساب أو المتصفح", android.widget.Toast.LENGTH_LONG).show()
+            }
             return true
         }
         return true
@@ -228,6 +253,128 @@ class MainActivity : ComponentActivity() {
         if (::adminWebView.isInitialized) {
             setContentView(adminWebView)
             adminWebView.loadUrl(target)
+        }
+    }
+
+
+    private fun injectAdminCredentialHelper() {
+        if (!::adminWebView.isInitialized) return
+        val script = """
+            (function () {
+              if (window.__HAMZAWY_ADMIN_CREDENTIALS_INSTALLED) return;
+              var bridge = window.HamzawyAdminCredentials;
+              if (!bridge) return;
+              var identifier = document.getElementById('login-phone');
+              var password = document.getElementById('login-pass');
+              if (!identifier || !password) return;
+              window.__HAMZAWY_ADMIN_CREDENTIALS_INSTALLED = true;
+              var row = document.createElement('label');
+              row.id = 'remember-admin-login-row';
+              row.style.cssText = 'display:flex;align-items:center;gap:8px;margin:0 0 14px;font-size:12px;font-weight:700;color:#334155;cursor:pointer';
+              var checkbox = document.createElement('input');
+              checkbox.type = 'checkbox';
+              checkbox.id = 'remember-admin-login';
+              checkbox.checked = true;
+              checkbox.style.cssText = 'width:17px;height:17px;accent-color:#0f172a';
+              var caption = document.createElement('span');
+              caption.textContent = 'حفظ بيانات الدخول على هذا الجهاز';
+              row.appendChild(checkbox);
+              row.appendChild(caption);
+              password.insertAdjacentElement('afterend', row);
+              try {
+                var saved = JSON.parse(bridge.loadCredentials() || '{}');
+                if (saved.remember) {
+                  identifier.value = saved.identifier || '';
+                  password.value = saved.password || '';
+                  checkbox.checked = true;
+                } else {
+                  checkbox.checked = false;
+                }
+              } catch (_) { checkbox.checked = false; }
+              checkbox.addEventListener('change', function () {
+                if (!checkbox.checked) bridge.clearCredentials();
+              });
+              var originalLogin = window.doLogin;
+              if (typeof originalLogin !== 'function') return;
+              window.doLogin = async function () {
+                var submittedIdentifier = String(identifier.value || '').trim();
+                var submittedPassword = String(password.value || '');
+                await originalLogin.apply(this, arguments);
+                if (!checkbox.checked) {
+                  bridge.clearCredentials();
+                  return;
+                }
+                var attempts = 0;
+                var persistIfAuthenticated = function () {
+                  attempts++;
+                  var token = '';
+                  try {
+                    token = localStorage.getItem('admin_token_v3') ||
+                      localStorage.getItem('admin_token') || '';
+                  } catch (_) {}
+                  if (token) {
+                    bridge.saveCredentials(submittedIdentifier, submittedPassword);
+                  } else if (attempts < 20) {
+                    window.setTimeout(persistIfAuthenticated, 150);
+                  }
+                };
+                window.setTimeout(persistIfAuthenticated, 150);
+              };
+            })();
+        """.trimIndent()
+        adminWebView.evaluateJavascript(script, null)
+    }
+
+    private fun credentialPreferences(): android.content.SharedPreferences {
+        val masterKey = MasterKey.Builder(this)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return EncryptedSharedPreferences.create(
+            this,
+            "admin_login_credentials",
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
+
+    inner class AdminCredentialBridge {
+        @JavascriptInterface
+        fun loadCredentials(): String {
+            if (!trustedAdminDocumentLoaded) {
+                return "{\"remember\":false}"
+            }
+            return runCatching {
+                val prefs = credentialPreferences()
+                org.json.JSONObject()
+                    .put("remember", prefs.getBoolean("remember", false))
+                    .put("identifier", prefs.getString("identifier", "").orEmpty())
+                    .put("password", prefs.getString("password", "").orEmpty())
+                    .toString()
+            }.getOrDefault("{\"remember\":false}")
+        }
+
+        @JavascriptInterface
+        fun saveCredentials(identifier: String?, password: String?) {
+            if (!trustedAdminDocumentLoaded) return
+            val safeIdentifier = identifier.orEmpty().trim()
+            val safePassword = password.orEmpty()
+            if (safeIdentifier.isBlank() || safeIdentifier.length > 254 ||
+                safePassword.isBlank() || safePassword.length > 512) return
+            runCatching {
+                credentialPreferences().edit()
+                    .putBoolean("remember", true)
+                    .putString("identifier", safeIdentifier)
+                    .putString("password", safePassword)
+                    .apply()
+            }
+        }
+
+        @JavascriptInterface
+        fun clearCredentials() {
+            if (!::adminWebView.isInitialized ||
+                !isAllowedAdminUrl(android.net.Uri.parse(adminWebView.url.orEmpty()))) return
+            runCatching { credentialPreferences().edit().clear().apply() }
         }
     }
 
