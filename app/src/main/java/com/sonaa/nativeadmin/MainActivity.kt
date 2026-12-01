@@ -174,17 +174,32 @@ class MainActivity : ComponentActivity() {
         val scheme = uri.scheme?.lowercase()
         val host = uri.host?.lowercase()
         if (scheme == "tel") {
-            val rawNumber = uri.schemeSpecificPart.orEmpty().substringBefore('?').trim()
+            // Never let a malformed phone URI escape the WebView callback and
+            // terminate the Admin Activity. Launch the system dialer defensively.
+            val rawNumber = runCatching { uri.schemeSpecificPart.orEmpty().substringBefore('?').trim() }
+                .getOrDefault("")
             val number = rawNumber.replace(Regex("[\\s().-]"), "")
             if (!number.matches(Regex("^\\+?[0-9]{6,15}$"))) {
-                android.widget.Toast.makeText(this, "رقم الهاتف غير صالح", android.widget.Toast.LENGTH_SHORT).show()
+                runOnUiThread {
+                    android.widget.Toast.makeText(this, "رقم الهاتف غير صالح", android.widget.Toast.LENGTH_SHORT).show()
+                }
                 return true
             }
-            val dialIntent = Intent(Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", number, null))
-            try {
-                startActivity(dialIntent)
-            } catch (_: Exception) {
-                android.widget.Toast.makeText(this, "تعذر فتح تطبيق الاتصال", android.widget.Toast.LENGTH_LONG).show()
+            runOnUiThread {
+                try {
+                    val dialUri = android.net.Uri.fromParts("tel", number, null)
+                    val dialIntent = Intent(Intent.ACTION_DIAL, dialUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val resolver = packageManager
+                    if (dialIntent.resolveActivity(resolver) != null) {
+                        startActivity(dialIntent)
+                    } else {
+                        val fallback = Intent(Intent.ACTION_VIEW, dialUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (fallback.resolveActivity(resolver) != null) startActivity(fallback)
+                        else android.widget.Toast.makeText(this, "لا يوجد تطبيق اتصال مثبت على الجهاز", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                } catch (_: Throwable) {
+                    android.widget.Toast.makeText(this, "تعذر فتح تطبيق الاتصال. تحقق من وجود تطبيق الهاتف.", android.widget.Toast.LENGTH_LONG).show()
+                }
             }
             return true
         }
@@ -193,10 +208,14 @@ class MainActivity : ComponentActivity() {
         val isWhatsAppLink = scheme == "https" &&
             host in setOf("wa.me", "api.whatsapp.com", "web.whatsapp.com")
         if (isWhatsAppLink) {
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, uri))
-            } catch (_: Exception) {
-                android.widget.Toast.makeText(this, "تعذر فتح واتساب أو المتصفح", android.widget.Toast.LENGTH_LONG).show()
+            runOnUiThread {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (intent.resolveActivity(packageManager) != null) startActivity(intent)
+                    else android.widget.Toast.makeText(this, "لا يوجد تطبيق مناسب لفتح الرابط", android.widget.Toast.LENGTH_LONG).show()
+                } catch (_: Throwable) {
+                    android.widget.Toast.makeText(this, "تعذر فتح واتساب أو المتصفح", android.widget.Toast.LENGTH_LONG).show()
+                }
             }
             return true
         }
@@ -261,65 +280,106 @@ class MainActivity : ComponentActivity() {
         if (!::adminWebView.isInitialized) return
         val script = """
             (function () {
-              if (window.__HAMZAWY_ADMIN_CREDENTIALS_INSTALLED) return;
+              if (window.__HAMZAWY_ADMIN_CREDENTIALS_OBSERVER) return;
               var bridge = window.HamzawyAdminCredentials;
               if (!bridge) return;
-              var identifier = document.getElementById('login-phone');
-              var password = document.getElementById('login-pass');
-              if (!identifier || !password) return;
-              window.__HAMZAWY_ADMIN_CREDENTIALS_INSTALLED = true;
-              var row = document.createElement('label');
-              row.id = 'remember-admin-login-row';
-              row.style.cssText = 'display:flex;align-items:center;gap:8px;margin:0 0 14px;font-size:12px;font-weight:700;color:#334155;cursor:pointer';
-              var checkbox = document.createElement('input');
-              checkbox.type = 'checkbox';
-              checkbox.id = 'remember-admin-login';
-              checkbox.checked = true;
-              checkbox.style.cssText = 'width:17px;height:17px;accent-color:#0f172a';
-              var caption = document.createElement('span');
-              caption.textContent = 'حفظ بيانات الدخول على هذا الجهاز';
-              row.appendChild(checkbox);
-              row.appendChild(caption);
-              password.insertAdjacentElement('afterend', row);
-              try {
-                var saved = JSON.parse(bridge.loadCredentials() || '{}');
-                if (saved.remember) {
-                  identifier.value = saved.identifier || '';
-                  password.value = saved.password || '';
+
+              function installOnLoginForm() {
+                var identifier = document.getElementById('login-phone');
+                var password = document.getElementById('login-pass');
+                if (!identifier || !password) return false;
+
+                var row = document.getElementById('remember-admin-login-row');
+                if (!row) {
+                  row = document.createElement('label');
+                  row.id = 'remember-admin-login-row';
+                  row.style.cssText = 'display:flex;align-items:center;gap:8px;margin:0 0 14px;font-size:13px;font-weight:700;color:#334155;cursor:pointer';
+                  var checkbox = document.createElement('input');
+                  checkbox.type = 'checkbox';
+                  checkbox.id = 'remember-admin-login';
                   checkbox.checked = true;
-                } else {
-                  checkbox.checked = false;
-                }
-              } catch (_) { checkbox.checked = false; }
-              checkbox.addEventListener('change', function () {
-                if (!checkbox.checked) bridge.clearCredentials();
-              });
-              var originalLogin = window.doLogin;
-              if (typeof originalLogin !== 'function') return;
-              window.doLogin = async function () {
-                var submittedIdentifier = String(identifier.value || '').trim();
-                var submittedPassword = String(password.value || '');
-                await originalLogin.apply(this, arguments);
-                if (!checkbox.checked) {
-                  bridge.clearCredentials();
-                  return;
-                }
-                var attempts = 0;
-                var persistIfAuthenticated = function () {
-                  attempts++;
-                  var token = '';
+                  checkbox.style.cssText = 'width:18px;height:18px;accent-color:#0f172a;flex:0 0 auto';
+                  var caption = document.createElement('span');
+                  caption.textContent = 'حفظ بيانات الدخول على هذا الجهاز';
+                  row.appendChild(checkbox);
+                  row.appendChild(caption);
+                  password.insertAdjacentElement('afterend', row);
+
                   try {
-                    token = localStorage.getItem('admin_token_v3') ||
-                      localStorage.getItem('admin_token') || '';
-                  } catch (_) {}
-                  if (token) {
-                    bridge.saveCredentials(submittedIdentifier, submittedPassword);
-                  } else if (attempts < 20) {
-                    window.setTimeout(persistIfAuthenticated, 150);
-                  }
-                };
-                window.setTimeout(persistIfAuthenticated, 150);
-              };
+                    var saved = JSON.parse(bridge.loadCredentials() || '{}');
+                    if (saved.remember) {
+                      identifier.value = saved.identifier || '';
+                      password.value = saved.password || '';
+                      checkbox.checked = true;
+                      identifier.dispatchEvent(new Event('input', { bubbles: true }));
+                      password.dispatchEvent(new Event('input', { bubbles: true }));
+                      identifier.dispatchEvent(new Event('change', { bubbles: true }));
+                      password.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                  } catch (_) { checkbox.checked = true; }
+
+                  checkbox.addEventListener('change', function () {
+                    if (!checkbox.checked) bridge.clearCredentials();
+                  });
+                }
+
+                if (!window.__HAMZAWY_ADMIN_LOGIN_WRAPPED && typeof window.doLogin === 'function') {
+                  var originalLogin = window.doLogin;
+                  window.doLogin = async function () {
+                    var submittedIdentifier = String(identifier.value || '').trim();
+                    var submittedPassword = String(password.value || '');
+                    var checkbox = document.getElementById('remember-admin-login');
+                    var shouldRemember = !!(checkbox && checkbox.checked);
+                    var result;
+                    try {
+                      result = await originalLogin.apply(this, arguments);
+                    } catch (error) {
+                      throw error;
+                    }
+                    if (!shouldRemember) {
+                      bridge.clearCredentials();
+                      return result;
+                    }
+                    var attempts = 0;
+                    function persistAfterSuccessfulLogin() {
+                      attempts++;
+                      var token = '';
+                      try {
+                        token = localStorage.getItem('admin_token_v3') ||
+                          localStorage.getItem('admin_token') || '';
+                      } catch (_) {}
+                      if (token) {
+                        bridge.saveCredentials(submittedIdentifier, submittedPassword);
+                      } else if (attempts < 60) {
+                        window.setTimeout(persistAfterSuccessfulLogin, 250);
+                      }
+                    }
+                    window.setTimeout(persistAfterSuccessfulLogin, 100);
+                    return result;
+                  };
+                  window.__HAMZAWY_ADMIN_LOGIN_WRAPPED = true;
+                }
+                return true;
+              }
+
+              window.__HAMZAWY_ADMIN_CREDENTIALS_OBSERVER = new MutationObserver(function () {
+                installOnLoginForm();
+              });
+              if (document.documentElement) {
+                window.__HAMZAWY_ADMIN_CREDENTIALS_OBSERVER.observe(document.documentElement, {
+                  childList: true,
+                  subtree: true
+                });
+              }
+              installOnLoginForm();
+              var retries = 0;
+              var retryTimer = window.setInterval(function () {
+                retries++;
+                installOnLoginForm();
+                if (window.__HAMZAWY_ADMIN_LOGIN_WRAPPED || retries >= 120) {
+                  window.clearInterval(retryTimer);
+                }
+              }, 500);
             })();
         """.trimIndent()
         adminWebView.evaluateJavascript(script, null)
