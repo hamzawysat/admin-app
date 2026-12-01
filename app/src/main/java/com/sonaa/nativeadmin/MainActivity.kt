@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
     private var pendingSetupIntent: Intent? = null
     private var fcmReceiverRegistered = false
     private var latestFcmToken: String? = null
+    @Volatile private var trustedAdminDocumentLoaded = false
     private var pendingFileCallback: android.webkit.ValueCallback<Array<android.net.Uri>>? = null
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -109,7 +110,10 @@ class MainActivity : ComponentActivity() {
 
                 override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (!url.isNullOrBlank() && isAllowedAdminUrl(android.net.Uri.parse(url))) {
+                    val isTrustedAdminPage = !url.isNullOrBlank() &&
+                        isAllowedAdminUrl(android.net.Uri.parse(url))
+                    trustedAdminDocumentLoaded = isTrustedAdminPage
+                    if (isTrustedAdminPage) {
                         suppressBrowserPushPrompt()
                         syncFcmTokenIntoWebView()
                         injectAdminCredentialHelper()
@@ -178,11 +182,7 @@ class MainActivity : ComponentActivity() {
             }
             val dialIntent = Intent(Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", number, null))
             try {
-                if (dialIntent.resolveActivity(packageManager) != null) {
-                    startActivity(dialIntent)
-                } else {
-                    android.widget.Toast.makeText(this, "لا يوجد تطبيق اتصال متاح على الجهاز", android.widget.Toast.LENGTH_LONG).show()
-                }
+                startActivity(dialIntent)
             } catch (_: Exception) {
                 android.widget.Toast.makeText(this, "تعذر فتح تطبيق الاتصال", android.widget.Toast.LENGTH_LONG).show()
             }
@@ -338,11 +338,10 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private inner class AdminCredentialBridge {
+    inner class AdminCredentialBridge {
         @JavascriptInterface
         fun loadCredentials(): String {
-            if (!::adminWebView.isInitialized ||
-                !isAllowedAdminUrl(android.net.Uri.parse(adminWebView.url.orEmpty()))) {
+            if (!trustedAdminDocumentLoaded) {
                 return "{\"remember\":false}"
             }
             return runCatching {
@@ -357,8 +356,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun saveCredentials(identifier: String?, password: String?) {
-            if (!::adminWebView.isInitialized ||
-                !isAllowedAdminUrl(android.net.Uri.parse(adminWebView.url.orEmpty()))) return
+            if (!trustedAdminDocumentLoaded) return
             val safeIdentifier = identifier.orEmpty().trim()
             val safePassword = password.orEmpty()
             if (safeIdentifier.isBlank() || safeIdentifier.length > 254 ||
