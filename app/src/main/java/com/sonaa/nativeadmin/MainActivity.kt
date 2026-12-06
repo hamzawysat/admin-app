@@ -631,7 +631,7 @@ class MainActivity : ComponentActivity() {
             setOnClickListener {
                 val value = input.text?.toString().orEmpty().trim().trimEnd('/')
                 if (!isValidAdminPanelUrl(value)) {
-                    error.text = "الرابط غير صحيح. استخدم رابط لوحة الإدارة على نطاق حمزاوي سات."
+                    error.text = "الرابط غير صحيح. استخدم رابط لوحة الإدارة على نطاق سات ڤيو."
                 } else {
                     getSharedPreferences("sonaa_admin_session", MODE_PRIVATE)
                         .edit().putString("admin_panel_url", value).apply()
