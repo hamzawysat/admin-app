@@ -670,6 +670,6 @@ class MainActivity : ComponentActivity() {
         private const val ADMIN_HOST = "hamzawy-backend-v2.vercel.app"
         private const val LEGACY_ADMIN_HOST = "www.hamzawy-sat.dynv6.net"
         private const val ADMIN_ORIGIN = "https://hamzawy-backend-v2.vercel.app"
-        private const val DEFAULT_ADMIN_PANEL_URL = "$" + "{ADMIN_ORIGIN}/HmzSat-Admin-7QvN4xKp9mR2wT8zL5cB3dF6hJ1sY0aE"
+        private const val DEFAULT_ADMIN_PANEL_URL = "https://hamzawy-backend-v2.vercel.app/HmzSat-Admin-7QvN4xKp9mR2wT8zL5cB3dF6hJ1sY0aE"
     }
 }
