@@ -579,10 +579,24 @@ class MainActivity : ComponentActivity() {
 
     private fun resolveAdminPanelUrl(): String {
         val buildValue = BuildConfig.ADMIN_PANEL_URL.trim().trimEnd('/')
-        if (isValidAdminPanelUrl(buildValue)) return buildValue
+        normalizeAdminPanelUrl(buildValue)?.let { return it }
         val savedValue = getSharedPreferences("sonaa_admin_session", MODE_PRIVATE)
             .getString("admin_panel_url", "").orEmpty().trim().trimEnd('/')
-        return savedValue.takeIf(::isValidAdminPanelUrl).orEmpty()
+        return normalizeAdminPanelUrl(savedValue) ?: DEFAULT_ADMIN_PANEL_URL
+    }
+
+    private fun normalizeAdminPanelUrl(value: String): String? {
+        if (value.isBlank()) return null
+        return runCatching {
+            val uri = android.net.Uri.parse(value)
+            val acceptedHost = uri.host.equals(ADMIN_HOST, ignoreCase = true) ||
+                uri.host.equals(LEGACY_ADMIN_HOST, ignoreCase = true)
+            val valid = uri.scheme.equals("https", ignoreCase = true) &&
+                acceptedHost && (uri.port == -1 || uri.port == 443) &&
+                Regex("^/[A-Za-z0-9_-]{24,120}$").matches(uri.path.orEmpty()) &&
+                uri.query.isNullOrBlank() && uri.fragment.isNullOrBlank()
+            if (valid) ADMIN_ORIGIN + uri.path.orEmpty() else null
+        }.getOrNull()
     }
 
     private fun isValidAdminPanelUrl(value: String): Boolean {
@@ -616,10 +630,10 @@ class MainActivity : ComponentActivity() {
             setTextColor(android.graphics.Color.DKGRAY)
         }
         val input = android.widget.EditText(this).apply {
-            hint = "https://www.hamzawy-sat.dynv6.net/..."
+            hint = "https://hamzawy-backend-v2.vercel.app/..."
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
-            setText(BuildConfig.ADMIN_PANEL_URL)
+            setText(configuredAdminPanelUrl.ifBlank { DEFAULT_ADMIN_PANEL_URL })
         }
         val error = android.widget.TextView(this).apply {
             textSize = 13f
@@ -653,7 +667,9 @@ class MainActivity : ComponentActivity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
-        private const val ADMIN_HOST = "www.hamzawy-sat.dynv6.net"
-        private const val ADMIN_ORIGIN = "https://www.hamzawy-sat.dynv6.net"
+        private const val ADMIN_HOST = "hamzawy-backend-v2.vercel.app"
+        private const val LEGACY_ADMIN_HOST = "www.hamzawy-sat.dynv6.net"
+        private const val ADMIN_ORIGIN = "https://hamzawy-backend-v2.vercel.app"
+        private const val DEFAULT_ADMIN_PANEL_URL = "$" + "{ADMIN_ORIGIN}/HmzSat-Admin-7QvN4xKp9mR2wT8zL5cB3dF6hJ1sY0aE"
     }
 }
